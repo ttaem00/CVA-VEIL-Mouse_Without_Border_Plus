@@ -59,6 +59,7 @@ internal static class Event
     private static MonitorKey? activeMonitor;
     private static Point monitorPoint;
     private static bool activationPending;
+    private static EdgeSwitchOutcome edgeSwitchOutcome;
 
     internal static void SetMouseSwitchActivation(bool active) =>
         activationPending = active && Common.DesMachineID == Common.MachineID;
@@ -86,13 +87,18 @@ internal static class Event
     }
 
     // The controller owns the target position; Windows adjacency never chooses a peer.
-    internal static void ResetMonitorPointer(Point nativePoint)
+    internal static void ResetMonitorPointer(Point nativePoint, bool observeInactiveEdge = false)
     {
         activeMonitor = null;
         monitorPoint = nativePoint;
         foreach (var monitor in MonitorTopology.Monitors)
-            if (monitor.Key.Peer == (uint)Common.MachineID && monitor.NativeBounds.Contains(nativePoint))
-            { activeMonitor = monitor.Key; break; }
+        {
+            if (monitor.Key.Peer != (uint)Common.MachineID || !monitor.NativeBounds.Contains(nativePoint)) continue;
+            activeMonitor = monitor.Key;
+            if (observeInactiveEdge && ScreenEdgeDiagnostics.IsAtEdge(monitor.NativeBounds, nativePoint))
+                ScreenEdgeDiagnostics.ObserveEdge(monitor, EdgeSwitchOutcome.ActivationInactive);
+            break;
+        }
     }
 
     // Do not wait for reconnects, a UI message, or SendInput on the hook thread.
@@ -145,7 +151,7 @@ internal static class Event
         {
             activationPending = false;
             var point = new Point(e.X, e.Y);
-            ResetMonitorPointer(point);
+            ResetMonitorPointer(point, observeInactiveEdge: e.dwFlags == WM.WM_MOUSEMOVE);
             Common.LastPos = point;
             return false;
         }
@@ -177,13 +183,27 @@ internal static class Event
         if (e.dwFlags == WM.WM_MOUSEMOVE)
         {
             // Keep tracking the current peer while relative input is sent. CanEnterPeer gates PC changes.
+            edgeSwitchOutcome = EdgeSwitchOutcome.NoRemoteCrossing;
             position = RouteMouseMove(layout, current.Key, monitorPoint, proposed, CanEnterPeer);
             myLastX = e.X; myLastY = e.Y;
-            if (position.Monitor.Key.Peer != peer &&
-                !PrepareToSwitchToMachine((ID)position.Monitor.Key.Peer,
+            if (position.Monitor.Key.Peer != peer)
+            {
+                if (PrepareToSwitchToMachine((ID)position.Monitor.Key.Peer,
                     new Point(XY_BY_PIXEL + position.NativePoint.X, XY_BY_PIXEL + position.NativePoint.Y)))
-                position = new(current, new Point(Math.Clamp(proposed.X, current.NativeBounds.Left, current.NativeBounds.Right - 1),
-                    Math.Clamp(proposed.Y, current.NativeBounds.Top, current.NativeBounds.Bottom - 1)));
+                {
+                    edgeSwitchOutcome = EdgeSwitchOutcome.Switched;
+                }
+                else
+                {
+                    edgeSwitchOutcome = EdgeSwitchOutcome.SwitchCancelled;
+                    position = new(current, new Point(Math.Clamp(proposed.X, current.NativeBounds.Left, current.NativeBounds.Right - 1),
+                        Math.Clamp(proposed.Y, current.NativeBounds.Top, current.NativeBounds.Bottom - 1)));
+                }
+            }
+
+            if (peer == (uint)Common.MachineID &&
+                (edgeSwitchOutcome != EdgeSwitchOutcome.NoRemoteCrossing || ScreenEdgeDiagnostics.IsAtEdge(current.NativeBounds, proposed)))
+                ScreenEdgeDiagnostics.ObserveEdge(current, edgeSwitchOutcome);
         }
         else position = layout.Route(current.Key, monitorPoint, monitorPoint);
 
@@ -251,8 +271,18 @@ internal static class Event
         return (EasyMouseOption)Setting.Values.EasyMouse == EasyMouseOption.Enable || InputHook.EasyMouseKeyDown;
     }
 
-    private static bool CanEnterPeer(uint peer) => IsSwitchingByMouseEnabled()
-        && Common.IsEasyMouseSwitchAllowed() && Common.IsConnectedTo((ID)peer);
+    private static bool CanEnterPeer(uint peer)
+    {
+        if (!IsSwitchingByMouseEnabled())
+            edgeSwitchOutcome = EdgeSwitchOutcome.ActivationInactive;
+        else if (!Common.IsEasyMouseSwitchAllowed())
+            edgeSwitchOutcome = EdgeSwitchOutcome.FullscreenBlocked;
+        else if (!Common.IsConnectedTo((ID)peer))
+            edgeSwitchOutcome = EdgeSwitchOutcome.PeerDisconnected;
+        else
+            return true;
+        return false;
+    }
 
     internal static bool PrepareToSwitchToMachine(ID newDesMachineID, Point desMachineXY)
     {

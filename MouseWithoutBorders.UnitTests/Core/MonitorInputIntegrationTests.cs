@@ -4,6 +4,7 @@ using System.Net.Sockets;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using System.Text;
 using System.Text.Json;
 using Microsoft.PowerToys.Settings.UI.Library;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
@@ -42,7 +43,7 @@ public sealed class MonitorInputIntegrationTests
         originalName = Common.MachineName; Common.MachineName = "A";
         var matrix = typeof(MachineStuff).GetField("mcMatrix", StaticFields)!;
         saved.Add((matrix, null, matrix.GetValue(null))); matrix.SetValue(null, null);
-        foreach (var type in new[] { typeof(Event), typeof(InputHook), typeof(DragDrop), typeof(Package), typeof(MonitorTopology), typeof(Clipboard) })
+        foreach (var type in new[] { typeof(Event), typeof(InputHook), typeof(ScreenEdgeDiagnostics), typeof(DragDrop), typeof(Package), typeof(MonitorTopology), typeof(Clipboard) })
             foreach (var field in type.GetFields(StaticFields).Where(field => !field.IsInitOnly && !field.IsLiteral))
                 saved.Add((field, null, field.GetValue(null)));
         var packet = typeof(Event).GetField("MousePackage", StaticFields)!.GetValue(null)!;
@@ -166,6 +167,53 @@ public sealed class MonitorInputIntegrationTests
             Assert.AreEqual((ID)101, Common.DesMachineID); Assert.IsTrue((bool)pending.GetValue(null)!);
         }
         finally { held.Clear(); foreach (int key in originalHeld) held.Update(key, true); }
+    }
+
+    [TestMethod]
+    public void EdgeDiagnosticsRetainTheCapsEventAndDistinguishInactiveFromDisconnected()
+    {
+        var held = (HeldKeyChord)typeof(InputHook).GetField("easyMouseKeys", StaticFields)!.GetValue(null)!;
+        var originalKeys = held.DownKeys;
+        var hook = (InputHook)RuntimeHelpers.GetUninitializedObject(typeof(InputHook));
+        GC.SuppressFinalize(hook);
+        hook.MouseEvent += Event.MouseEvent;
+        hook.KeyboardEvent += _ => { };
+
+        string ReadObservations()
+        {
+            var report = new StringBuilder();
+            ScreenEdgeDiagnostics.AppendTo(report);
+            return report.ToString();
+        }
+
+        try
+        {
+            typeof(ScreenEdgeDiagnostics).GetField("lastInactiveEdge", StaticFields)!.SetValue(null, null);
+            typeof(ScreenEdgeDiagnostics).GetField("lastActiveEdge", StaticFields)!.SetValue(null, null);
+            held.Clear();
+            synthetic.EasyMouse = (int)EasyMouseOption.Custom;
+            synthetic.EasyMouseActivationKeys = [(int)VK.CAPITAL];
+            synthetic.DisableEasyMouseWhenForegroundWindowIsFullscreen = false;
+            MachineStuff.desMachineID = MachineStuff.newDesMachineID = (ID)101;
+
+            InvokeKeyboard(hook, (int)VK.CAPITAL, false);
+            InvokeKeyboard(hook, (int)VK.CAPITAL, true, foreignInjected: true);
+            InvokeMouse(hook, WM.WM_MOUSEMOVE, new Point(2500, 100), 0);
+            StringAssert.Contains(ReadObservations(), "Last contact with activation inactive: none");
+
+            var edge = new Point(2559, 100);
+            Assert.AreEqual(0, InvokeMouse(hook, WM.WM_MOUSEMOVE, edge, 0));
+            Assert.AreEqual((ID)101, Common.DesMachineID);
+            StringAssert.Contains(ReadObservations(), "A1, ActivationInactive; last processed Caps Lock: up, injected");
+
+            InvokeKeyboard(hook, (int)VK.CAPITAL, false);
+            Assert.AreEqual(0, InvokeMouse(hook, WM.WM_MOUSEMOVE, edge, 0));
+            Assert.AreEqual((ID)101, Common.DesMachineID);
+            string report = ReadObservations();
+            StringAssert.Contains(report, "A1, ActivationInactive; last processed Caps Lock: up, injected");
+            StringAssert.Contains(report, "A1, PeerDisconnected; last processed Caps Lock: down, non-injected");
+        }
+        finally { held.Clear(); foreach (int key in originalKeys) held.Update(key, true); }
     }
 
     [DataTestMethod]

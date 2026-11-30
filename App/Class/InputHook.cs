@@ -405,6 +405,8 @@ namespace MouseWithoutBorders.Class
             bool firstPress = easyMouseKeys.Update(vkCode, (flags & (int)WM.LLKHF.UP) == 0);
             bool active = EasyMouseKeyDown;
             if (wasActive != active) Event.SetMouseSwitchActivation(active);
+            if (vkCode == (int)VK.CAPITAL)
+                ScreenEdgeDiagnostics.ObserveCapsLock((flags & (int)WM.LLKHF.UP) == 0, (flags & 0x10) != 0);
             if ((flags & (int)WM.LLKHF.UP) == (int)WM.LLKHF.UP)
             {
                 switch ((VK)vkCode)
