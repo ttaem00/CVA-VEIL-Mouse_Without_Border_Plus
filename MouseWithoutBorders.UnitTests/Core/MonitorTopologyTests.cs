@@ -36,12 +36,14 @@ public sealed class MonitorTopologyTests
         Directory.Delete(folder, true);
     }
 
-    private MouseWithoutBorders.Class.Settings Create(string name, int id)
+    private MouseWithoutBorders.Class.Settings Create(string name, int id, MonitorOrigin[]? origins = null, long revision = 0)
     {
         var document = new MouseWithoutBordersSettings();
         document.Properties.SecurityKey.Value = "synthetic-monitor-key";
         document.Properties.MachineID.Value = id;
         document.Properties.MachineMatrixString = ["A", "B", "C", ""];
+        document.Properties.MonitorOrigins = origins?.ToList() ?? [];
+        document.Properties.SharedRevision = revision;
         string path = Path.Combine(folder, name + ".json");
         PortableSettingsStore.Write(path, JsonSerializer.Serialize(document, SettingsUtils.SerializerOptions));
         var item = new MouseWithoutBorders.Class.Settings(new SettingsUtils(path), false); settings.Add(item); return item;
@@ -130,6 +132,87 @@ public sealed class MonitorTopologyTests
         CollectionAssert.AreEqual(current.MonitorOrigins, peer.MonitorOrigins);
         Assert.IsNull(current.SharedSnapshot().Displays, "Only the authenticated sender attaches its own current metadata.");
         Assert.IsFalse(current.SharedSnapshot().Values.ContainsKey("Displays"));
+    }
+
+    [TestMethod]
+    public void ConcurrentUnrelatedSettingsAndMonitorEditsBothSurviveOutOfOrderDelivery()
+    {
+        var layoutEditor = Setting.Values;
+        var optionsEditor = Create("B", 202);
+        layoutEditor.SetMonitorOrigins([new(101, "A1", 0, 0)]);
+        Assert.IsTrue(optionsEditor.AcceptSharedSettings(layoutEditor.SharedSnapshot()));
+
+        layoutEditor.SetMonitorOrigins([new(101, "A1", 35, -100)]);
+        var layoutEdit = layoutEditor.SharedSnapshot();
+        optionsEditor.ShareClipboard = false;
+        optionsEditor.CommitSharedSettings();
+        optionsEditor.MatrixCircle = true;
+        optionsEditor.CommitSharedSettings();
+        var optionsEdit = optionsEditor.SharedSnapshot();
+        Assert.IsTrue(optionsEdit.Revision > layoutEdit.Revision);
+        Assert.IsTrue(optionsEdit.LayoutRevision < layoutEdit.LayoutRevision);
+
+        Assert.IsTrue(layoutEditor.AcceptSharedSettings(optionsEdit));
+        CollectionAssert.AreEqual(new MonitorOrigin[] { new(101, "A1", 35, -100) }, layoutEditor.MonitorOrigins);
+        Assert.IsFalse(layoutEditor.ShareClipboard);
+        Assert.IsTrue(layoutEditor.MatrixCircle);
+        Assert.IsTrue(optionsEditor.AcceptSharedSettings(layoutEdit));
+        CollectionAssert.AreEqual(layoutEditor.MonitorOrigins, optionsEditor.MonitorOrigins);
+        Assert.IsFalse(optionsEditor.ShareClipboard);
+        Assert.IsTrue(optionsEditor.MatrixCircle);
+        Assert.AreEqual(optionsEdit.Revision, optionsEditor.SharedSnapshot().Revision);
+        Assert.AreEqual(optionsEdit.Writer, optionsEditor.SharedSnapshot().Writer);
+        Assert.AreEqual(layoutEdit.LayoutRevision, optionsEditor.SharedSnapshot().LayoutRevision);
+        Assert.AreEqual(layoutEdit.LayoutWriter, optionsEditor.SharedSnapshot().LayoutWriter);
+        Assert.IsFalse(optionsEditor.AcceptSharedSettings(optionsEdit), "The old layout cannot return with a repeated snapshot.");
+    }
+
+    [TestMethod]
+    public void LegacySnapshotCanSeedAnEmptyLayoutButCannotReplaceIt()
+    {
+        var current = Setting.Values;
+        var legacy = Create("B", 202, [new(101, "A1", 0, 0)], 1).SharedSnapshot();
+        legacy.LayoutRevision = null;
+        legacy.LayoutWriter = null;
+        byte[] wire = SharedSettingsFrame.Encode(legacy);
+        using var serialized = JsonDocument.Parse(wire);
+        Assert.IsFalse(serialized.RootElement.TryGetProperty(nameof(legacy.LayoutRevision), out _));
+        Assert.IsFalse(serialized.RootElement.TryGetProperty(nameof(legacy.LayoutWriter), out _));
+        legacy = JsonSerializer.Deserialize<SharedSettingsSnapshot>(wire)!;
+        Assert.IsTrue(current.AcceptSharedSettings(legacy));
+        Assert.AreEqual<long?>(0, current.SharedSnapshot().LayoutRevision);
+        Assert.AreEqual<uint?>(0, current.SharedSnapshot().LayoutWriter);
+
+        legacy.Revision++;
+        legacy.Values[nameof(MouseWithoutBordersProperties.MonitorOrigins)] =
+            JsonSerializer.SerializeToElement(new MonitorOrigin[] { new(101, "A1", 300, 0) });
+        legacy.Values[nameof(MouseWithoutBordersProperties.ShareClipboard)] = JsonSerializer.SerializeToElement(false);
+        Assert.IsTrue(current.AcceptSharedSettings(legacy));
+        Assert.IsFalse(current.ShareClipboard);
+        CollectionAssert.AreEqual(new MonitorOrigin[] { new(101, "A1", 0, 0) }, current.MonitorOrigins);
+        Assert.AreEqual<long?>(0, current.SharedSnapshot().LayoutRevision);
+    }
+
+    [TestMethod]
+    public void LegacySavedLayoutMigratesIndependentlyAndRemembersEditsAfterReload()
+    {
+        var current = Create("B", 202, [new(202, "B1", 25, -80)], 50);
+        var original = current.SharedSnapshot();
+        Assert.AreEqual(50L, original.Revision);
+        Assert.AreEqual<long?>(0, original.LayoutRevision);
+        Assert.AreEqual<uint?>(0, original.LayoutWriter);
+        var stale = Setting.Values.SharedSnapshot();
+        stale.Revision = 51;
+        Assert.IsTrue(current.AcceptSharedSettings(stale));
+        CollectionAssert.AreEqual(new MonitorOrigin[] { new(202, "B1", 25, -80) }, current.MonitorOrigins);
+
+        current.SetMonitorOrigins([new(202, "B1", 85, -80)]);
+        current.SaveSettingsSynchronously();
+        var reloaded = new MouseWithoutBorders.Class.Settings(new SettingsUtils(Path.Combine(folder, "B.json")), false);
+        settings.Add(reloaded);
+        Assert.AreEqual<long?>(1, reloaded.SharedSnapshot().LayoutRevision);
+        Assert.AreEqual<uint?>(202, reloaded.SharedSnapshot().LayoutWriter);
+        CollectionAssert.AreEqual(current.MonitorOrigins, reloaded.MonitorOrigins);
     }
 
     [TestMethod]

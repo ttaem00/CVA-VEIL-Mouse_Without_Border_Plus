@@ -64,9 +64,40 @@ namespace MouseWithoutBorders.Class
                 foreach (var origin in _properties.MonitorOrigins)
                     merged.Add(updates.Remove(origin.Key, out var updated) ? updated : origin);
                 merged.AddRange(updates.Values);
+                var previous = _properties.MonitorOrigins;
+                if (previous.SequenceEqual(merged)) return;
+                long layoutRevision = checked((_properties.LayoutRevision ?? 0) + 1);
                 MonitorTopology.ApplyOrigins(merged.ToArray());
                 _properties.MonitorOrigins = merged;
+                _properties.LayoutRevision = layoutRevision;
+                _properties.LayoutWriter = (uint)MachineId;
                 CommitSharedSettings();
+                LogMonitorLayoutChange(previous, _properties, "local apply");
+            }
+        }
+
+        internal Dictionary<string, int> GetWindowsDisplayNumbers()
+        {
+            lock (_loadingSettingsLock)
+                return new Dictionary<string, int>(_properties.WindowsDisplayNumbers ?? new(), StringComparer.Ordinal);
+        }
+
+        internal bool TrySetWindowsDisplayNumber(string binding, int number, IEnumerable<string> activeBindings)
+        {
+            var active = activeBindings.ToHashSet(StringComparer.Ordinal);
+            if (!active.Contains(binding) || number is < 0 or > 999) return false;
+            lock (_loadingSettingsLock)
+            {
+                var previous = _properties.WindowsDisplayNumbers;
+                var next = (previous ?? new()).Where(pair => active.Contains(pair.Key))
+                    .ToDictionary(pair => pair.Key, pair => pair.Value, StringComparer.Ordinal);
+                if (number != 0 && next.Any(pair => pair.Key != binding && pair.Value == number)) return false;
+                if (number == 0) next.Remove(binding);
+                else next[binding] = number;
+                _properties.WindowsDisplayNumbers = next;
+                try { SaveSettingsSynchronously(); }
+                catch { _properties.WindowsDisplayNumbers = previous; throw; }
+                return true;
             }
         }
 
@@ -159,8 +190,13 @@ namespace MouseWithoutBorders.Class
                 candidate.TCPPort.Value = group.Port; // The existing storage owner validates the usable TCP pair.
                 candidate.SharedRevision = group.Settings.Revision;
                 candidate.SharedWriter = group.Settings.Writer;
+                candidate.LayoutRevision = group.Settings.LayoutRevision;
+                candidate.LayoutWriter = group.Settings.LayoutWriter;
+                InitializeLayoutVersion(candidate);
                 string values = JsonSerializer.Serialize(SharedSettingsSnapshot.Capture(candidate).Values);
+                var previousOrigins = _properties.MonitorOrigins;
                 SavePairedProperties(candidate, values);
+                LogMonitorLayoutChange(previousOrigins, candidate, "joined group");
             }
         }
 
@@ -199,18 +235,66 @@ namespace MouseWithoutBorders.Class
             var incoming = snapshot.ReadValues();
             lock (_loadingSettingsLock)
             {
-                if (!snapshot.IsNewerThan(_properties.SharedRevision, _properties.SharedWriter)) return false;
-                MonitorTopology.ApplyOrigins(incoming.MonitorOrigins.ToArray(), string.Join(",", incoming.MachineMatrixString));
-                foreach (var field in SharedSettingsSnapshot.Fields)
-                    if (snapshot.Values.ContainsKey(field.Name)) field.SetValue(_properties, field.GetValue(incoming));
-                _properties.SharedRevision = snapshot.Revision;
-                _properties.SharedWriter = snapshot.Writer;
+                bool acceptSettings = snapshot.IsNewerThan(_properties.SharedRevision, _properties.SharedWriter);
+                // A legacy packet can initialize a missing layout, but an unrelated option
+                // edit on that peer must not replace established monitor positions.
+                bool seedLegacyLayout = acceptSettings && !snapshot.LayoutRevision.HasValue
+                    && !_properties.LayoutRevision.HasValue && _properties.MonitorOrigins.Count == 0
+                    && incoming.MonitorOrigins.Count != 0;
+                bool acceptLayout = seedLegacyLayout || snapshot.IsLayoutNewerThan(_properties.LayoutRevision, _properties.LayoutWriter);
+                if (!acceptSettings && !acceptLayout) return false;
+
+                var previousOrigins = _properties.MonitorOrigins;
+                var origins = acceptLayout ? incoming.MonitorOrigins : previousOrigins;
+                var machines = acceptSettings ? incoming.MachineMatrixString : _properties.MachineMatrixString;
+                MonitorTopology.ApplyOrigins(origins.ToArray(), string.Join(",", machines));
+                if (acceptSettings)
+                {
+                    foreach (var field in SharedSettingsSnapshot.Fields)
+                        if (field.Name != nameof(MouseWithoutBordersProperties.MonitorOrigins) && snapshot.Values.ContainsKey(field.Name))
+                            field.SetValue(_properties, field.GetValue(incoming));
+                    _properties.SharedRevision = snapshot.Revision;
+                    _properties.SharedWriter = snapshot.Writer;
+                    Logger.Log($"Adopted shared settings: revision={snapshot.Revision}, writer={snapshot.Writer}, layout=[{string.Join(",", _properties.MachineMatrixString)}]");
+                }
+                if (acceptLayout)
+                {
+                    _properties.MonitorOrigins = origins;
+                    _properties.LayoutRevision = snapshot.LayoutRevision;
+                    _properties.LayoutWriter = snapshot.LayoutWriter;
+                    InitializeLayoutVersion(_properties);
+                    LogMonitorLayoutChange(previousOrigins, _properties, $"shared snapshot from {snapshot.Writer}");
+                }
                 sharedValues = JsonSerializer.Serialize(SharedSettingsSnapshot.Capture(_properties).Values);
                 SaveSettings();
-                Logger.Log($"Adopted shared settings: revision={snapshot.Revision}, writer={snapshot.Writer}, layout=[{string.Join(",", _properties.MachineMatrixString)}]");
                 Changed = true;
                 return true;
             }
+        }
+
+        private static void InitializeLayoutVersion(MouseWithoutBordersProperties properties)
+        {
+            SharedSettingsSnapshot.ValidateLayoutVersion(properties.LayoutRevision, properties.LayoutWriter);
+            if (!properties.LayoutRevision.HasValue && properties.MonitorOrigins.Count != 0)
+            {
+                // Old shared revisions also count unrelated settings edits. Give all legacy
+                // layouts the same baseline so they do not claim priority over a real layout edit.
+                properties.LayoutRevision = 0;
+                properties.LayoutWriter = 0;
+            }
+        }
+
+        private static void LogMonitorLayoutChange(List<MonitorOrigin> previous, MouseWithoutBordersProperties current, string source)
+        {
+            if (previous.SequenceEqual(current.MonitorOrigins)) return;
+            static string Coordinates(IEnumerable<MonitorOrigin> origins) =>
+                string.Join(", ", origins.Select(origin => $"{origin.Peer}:({origin.X},{origin.Y})"));
+
+            var oldPositions = previous.Except(current.MonitorOrigins).ToArray();
+            var newPositions = current.MonitorOrigins.Except(previous).ToArray();
+            if (oldPositions.Length == 0 && newPositions.Length == 0) return;
+            Logger.Log($"Monitor origins changed ({source}, layout revision={current.LayoutRevision}, writer={current.LayoutWriter}): "
+                + $"old=[{Coordinates(oldPositions)}], new=[{Coordinates(newPositions)}]");
         }
 
         private readonly SettingsUtils _settingsUtils;
@@ -251,6 +335,7 @@ namespace MouseWithoutBorders.Class
                 new MouseWithoutBordersSettings().Save(_settingsUtils);
             var settings = _settingsUtils.GetSettingsOrDefault<MouseWithoutBordersSettings>("MouseWithoutBorders");
             if (LogonSession.Active) LogonSession.ValidatePreferences(settings);
+            InitializeLayoutVersion(settings.Properties);
             string document = JsonSerializer.Serialize(settings, SettingsUtils.SerializerOptions);
             lock (_loadingSettingsLock)
             {
@@ -272,6 +357,7 @@ namespace MouseWithoutBorders.Class
                     if (!previous.MonitorOrigins.SequenceEqual(_properties.MonitorOrigins))
                     {
                         MonitorTopology.ApplyOrigins(_properties.MonitorOrigins.ToArray());
+                        LogMonitorLayoutChange(previous.MonitorOrigins, _properties, "local settings reload");
                         sendMatrix = true;
                     }
                     reopen = previous.SecurityKey.Value != _properties.SecurityKey.Value;

@@ -358,7 +358,12 @@ namespace Microsoft.PowerToys.Settings.UI.Library
         public Dictionary<string, int[]> ShortcutKeys { get; set; } = new();
         public long SharedRevision { get; set; }
         public uint SharedWriter { get; set; }
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public long? LayoutRevision { get; set; }
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public uint? LayoutWriter { get; set; }
         public List<MouseWithoutBorders.Core.MonitorOrigin> MonitorOrigins { get; set; } = new();
+        public Dictionary<string, int> WindowsDisplayNumbers { get; set; } = new(StringComparer.Ordinal);
 
         public object Clone() => JsonSerializer.Deserialize<MouseWithoutBordersProperties>(
             JsonSerializer.Serialize(this, SettingsUtils.SerializerOptions), SettingsUtils.SerializerOptions)!;
