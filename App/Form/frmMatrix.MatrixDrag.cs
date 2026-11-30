@@ -4,6 +4,7 @@
 using System;
 using System.Collections.Generic;
 using System.Drawing;
+using System.IO;
 using System.Linq;
 using System.Windows.Forms;
 using MouseWithoutBorders.Class;
@@ -56,6 +57,7 @@ internal partial class FrmMatrix
     {
         private const string Instructions = "Drag screens until their edges meet. Arrow keys select a screen; Control plus arrows moves it. Shift moves faster. Escape cancels a drag. Apply saves the layout.";
         private readonly FrmMatrix owner;
+        private readonly LinkLabel windowsNumberLink;
         private IReadOnlyList<MonitorPlacement> source;
         private MonitorPlacement[] draft = Array.Empty<MonitorPlacement>();
         private int selected, held = -1;
@@ -67,7 +69,10 @@ internal partial class FrmMatrix
         internal bool IsDragging => dragging;
         internal MonitorPlacement[] Draft => (MonitorPlacement[])draft.Clone();
         internal Rectangle[] Slots => draft.Select(Tile).ToArray();
-        internal bool HasChanges => source != null && draft.Any(m => !source.Any(s => s.Key == m.Key && s.WorldOrigin == m.WorldOrigin));
+        internal bool HasChanges => draft.Any(IsMoved);
+
+        private bool IsMoved(MonitorPlacement monitor) => source != null &&
+            source.Any(applied => applied.Key == monitor.Key && applied.WorldOrigin != monitor.WorldOrigin);
         private int RowHeight => Math.Max(Font.Height, owner.machines[0].NameEditor.PreferredHeight) + 8;
         private Rectangle Canvas => new(8, 8, Math.Max(1, Width - 16), Math.Max(1, Height - owner.machines.Length * RowHeight - Font.Height * 3 - 28));
 
@@ -96,6 +101,17 @@ internal partial class FrmMatrix
                 machine.NameEditor.TextChanged += (_, _) => { owner.RefreshShortcutButtons(); Invalidate(); };
                 machine.EnabledBox.CheckedChanged += (_, _) => Invalidate();
             }
+            windowsNumberLink = new LinkLabel
+            {
+                Name = "setWindowsDisplayNumber",
+                Text = Ui.Text("Set Windows number…"),
+                AutoSize = true,
+                Visible = false,
+                Anchor = AnchorStyles.Bottom | AnchorStyles.Right,
+                TabIndex = owner.machines.Length * 2,
+            };
+            windowsNumberLink.LinkClicked += (_, _) => SetWindowsDisplayNumber();
+            Controls.Add(windowsNumberLink);
             owner.Deactivate += OwnerDeactivate;
             owner.toolTip.SetToolTip(this, AccessibleDescription);
         }
@@ -138,13 +154,20 @@ internal partial class FrmMatrix
 
         internal MonitorOrigin[] PrepareDraftOrigins()
         {
+            RefreshMonitors();
             _ = new MonitorLayout(draft); // Reject an overlapping draft before hotplug recovery can reposition it.
-            return draft.Select(m => new MonitorOrigin(m.Key.Peer, m.Key.DisplayId, m.WorldOrigin.X, m.WorldOrigin.Y)).ToArray();
+            if (!HasChanges) return [];
+            // The first edit must anchor visible defaults too. Otherwise reserving the
+            // moved screen can shift an unanchored neighbor away from the edited edge.
+            var saved = Setting.Values.MonitorOrigins.Select(origin => origin.Key).ToHashSet();
+            return draft.Where(m => IsMoved(m) || !saved.Contains(m.Key))
+                .Select(m => new MonitorOrigin(m.Key.Peer, m.Key.DisplayId, m.WorldOrigin.X, m.WorldOrigin.Y)).ToArray();
         }
 
         internal void ApplyDraft(MonitorOrigin[] origins)
         {
-            Setting.Values.SetMonitorOrigins(origins);
+            // An unchanged preview can contain temporary hotplug or overlap recovery positions.
+            if (origins.Length != 0) Setting.Values.SetMonitorOrigins(origins);
             ClearError();
             source = null;
             RefreshMonitors();
@@ -188,8 +211,58 @@ internal partial class FrmMatrix
             return name.Trim();
         }
 
-        private int MonitorNumber(int index) => draft.Take(index + 1).Count(m => m.Key.Peer == draft[index].Key.Peer);
-        private string Caption(int index) => ComputerName(index) + " · " + MonitorNumber(index);
+        private string MonitorLabel(int index) => draft[index].WindowsNumber is int number
+            ? Ui.Format("Windows {0}", number)
+            : Ui.Format("MWBP {0}", draft.Take(index + 1).Count(m => m.Key.Peer == draft[index].Key.Peer));
+
+        private string Caption(int index) => ComputerName(index) + " · " + MonitorLabel(index);
+
+        private void SetWindowsDisplayNumber()
+        {
+            if (draft.Length == 0) return;
+            var target = draft[selected].Key;
+            if (target.Peer != (uint)Common.MachineID) return;
+            var screens = Screen.AllScreens;
+            var physical = screens.FirstOrDefault(screen => string.Equals(screen.DeviceName, target.DisplayId, StringComparison.OrdinalIgnoreCase));
+            var bindings = WindowsDisplayIdentity.ReadBindings(screens.Select(screen => screen.DeviceName));
+            if (physical == null || !bindings.TryGetValue(target.DisplayId, out string binding))
+            {
+                MessageBox.Show(owner, Ui.Text("This screen could not be identified reliably."), Ui.Text("Windows screen number"),
+                    MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+
+            var area = physical.WorkingArea;
+            using var dialog = new WindowsDisplayNumberForm(area,
+                Setting.Values.GetWindowsDisplayNumbers().GetValueOrDefault(binding));
+            dialog.FormClosing += (_, args) =>
+            {
+                if (dialog.DialogResult != DialogResult.OK) return;
+                var active = WindowsDisplayIdentity.ReadBindings(Screen.AllScreens.Select(screen => screen.DeviceName));
+                if (!active.TryGetValue(target.DisplayId, out string current) || binding != current)
+                {
+                    dialog.DialogResult = DialogResult.Cancel;
+                    MessageBox.Show(dialog, Ui.Text("The display configuration changed. Select the screen again."), dialog.Text);
+                    return;
+                }
+                try
+                {
+                    if (Setting.Values.TrySetWindowsDisplayNumber(binding, dialog.Number, active.Values)) return;
+                    args.Cancel = true;
+                    MessageBox.Show(dialog, Ui.Text("Another screen already uses that Windows number."), dialog.Text);
+                }
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidDataException)
+                {
+                    args.Cancel = true;
+                    Logger.Log("Could not save Windows screen number: " + error.Message);
+                    MessageBox.Show(dialog, Ui.Text("The Windows screen number could not be saved."), dialog.Text);
+                }
+            };
+            if (dialog.ShowDialog(owner) != DialogResult.OK) return;
+            MonitorTopology.RefreshLocal();
+            RefreshMonitors();
+            MachineStuff.SendMachineMatrix();
+        }
 
         private IEnumerable<(int First, int Second, int Side, int Low, int High)> PassableEdges()
         {
@@ -214,6 +287,8 @@ internal partial class FrmMatrix
                 var size = draft[selected].NativeBounds.Size;
                 AccessibleName = $"{Ui.Text("Screen layout")}: {Caption(selected)}, {size.Width} × {size.Height}";
             }
+            windowsNumberLink.Visible = draft.Length != 0 && draft[selected].Key.Peer == (uint)Common.MachineID;
+            windowsNumberLink.Location = new Point(Canvas.Right - windowsNumberLink.Width, Canvas.Bottom + Font.Height + 7);
             var neighbours = PassableEdges().Where(edge => edge.First == selected || edge.Second == selected)
                 .Select(edge => Caption(edge.First == selected ? edge.Second : edge.First));
             AccessibleDescription = error ?? Ui.Text(Instructions) + " " + Ui.Format("Passable edges: {0}.", string.Join(", ", neighbours.DefaultIfEmpty(Ui.Text("None"))));
@@ -253,7 +328,7 @@ internal partial class FrmMatrix
                 e.Graphics.FillRectangle(fill, screen);
                 float numberSize = Font.Size * Math.Max(Font.Height, screen.Height - rim * 2) / Font.Height;
                 using var numberFont = new Font(Font.FontFamily, Math.Min(Font.Size * 2.2f, numberSize), FontStyle.Bold);
-                TextRenderer.DrawText(e.Graphics, MonitorNumber(i).ToString(), numberFont, screen, text,
+                TextRenderer.DrawText(e.Graphics, MonitorLabel(i), numberFont, screen, text,
                     TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.PreserveGraphicsClipping);
                 var name = new Rectangle(screen.Left, screen.Bottom, screen.Width, chin);
                 TextRenderer.DrawText(e.Graphics, ComputerName(i), titleFont, name, SystemColors.Window,
@@ -286,8 +361,9 @@ internal partial class FrmMatrix
             }
             TextRenderer.DrawText(e.Graphics, status, Font, new Rectangle(view.Left + view.Width / 2, view.Bottom + 4, view.Width / 2, Font.Height + 4),
                 error == null || SystemInformation.HighContrast ? SystemColors.ControlText : Color.Firebrick, TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+            int helpWidth = windowsNumberLink.Visible ? Math.Max(0, windowsNumberLink.Left - view.Left - 8) : view.Width;
             TextRenderer.DrawText(e.Graphics, Ui.Text("Drag to arrange. Marked edges connect online screens. Apply to save."), Font,
-                new Rectangle(view.Left, view.Bottom + Font.Height + 7, view.Width, Font.Height + 4), SystemColors.ControlText,
+                new Rectangle(view.Left, view.Bottom + Font.Height + 7, helpWidth, Font.Height + 4), SystemColors.ControlText,
                 TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
             for (int index = 0; index < owner.machines.Length; index++)
             {

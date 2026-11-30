@@ -5,6 +5,7 @@ using System.IO;
 using System.Linq;
 using System.Reflection;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using Microsoft.PowerToys.Settings.UI.Library;
 
 namespace MouseWithoutBorders.Core;
@@ -14,10 +15,14 @@ internal sealed class SharedSettingsSnapshot
     public int Version { get; set; } = 1;
     public long Revision { get; set; }
     public uint Writer { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public long? LayoutRevision { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public uint? LayoutWriter { get; set; }
     public Dictionary<string, JsonElement> Values { get; set; } = new();
     public MonitorDescriptor[] Displays { get; set; }
 
-    // These preferences have a shared revision and are adopted from peers.
+    // MonitorOrigins keeps its original wire position. Its revision is tracked separately.
     internal static readonly PropertyInfo[] Fields = ("MachineMatrixString MonitorOrigins MatrixOneRow WrapMouse ShareClipboard TransferFile LimitAutomaticClipboardFileSize " +
         "HideMouseAtScreenEdge BlockScreenSaverOnOtherMachines BlockMouseAtScreenCorners " +
         "EasyMouse EasyMouseActivationKeys KeyboardShortcutsEnabled HotKeySwitchMachine ToggleEasyMouseShortcut " +
@@ -27,6 +32,7 @@ internal sealed class SharedSettingsSnapshot
     internal static SharedSettingsSnapshot Capture(MouseWithoutBordersProperties properties) => new()
     {
         Revision = properties.SharedRevision, Writer = properties.SharedWriter,
+        LayoutRevision = properties.LayoutRevision, LayoutWriter = properties.LayoutWriter,
         Values = Fields.ToDictionary(field => field.Name, field => JsonSerializer.SerializeToElement(
             field.Name == "MachineMatrixString" ? properties.MachineMatrixString.Concat(Enumerable.Repeat("", 4 - properties.MachineMatrixString.Count)).ToList() : field.GetValue(properties), field.PropertyType, SettingsUtils.SerializerOptions)),
     };
@@ -44,6 +50,7 @@ internal sealed class SharedSettingsSnapshot
     {
         if (Version != 1 || Revision < 0 || Values == null)
             throw new InvalidDataException("Invalid shared settings snapshot.");
+        ValidateLayoutVersion(LayoutRevision, LayoutWriter);
         var result = new MouseWithoutBordersProperties();
         foreach (var field in Fields)
         {
@@ -66,6 +73,15 @@ internal sealed class SharedSettingsSnapshot
     }
 
     internal bool IsNewerThan(long revision, uint writer) => Revision > revision || Revision == revision && Writer > writer;
+
+    internal bool IsLayoutNewerThan(long? revision, uint? writer) => LayoutRevision.HasValue
+        && (!revision.HasValue || LayoutRevision > revision || LayoutRevision == revision && LayoutWriter > writer);
+
+    internal static void ValidateLayoutVersion(long? revision, uint? writer)
+    {
+        if (revision.HasValue != writer.HasValue || revision < 0 || revision == 0 && writer != 0)
+            throw new InvalidDataException("Invalid monitor layout version.");
+    }
 }
 
 internal static class SharedSettingsFrame

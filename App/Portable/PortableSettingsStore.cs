@@ -64,7 +64,8 @@ internal static class PortableSettingsStore
             // cannot be used by the imported settings accessors; reject them before adoption.
             foreach (var property in typeof(MouseWithoutBordersProperties).GetProperties())
             {
-                if (property.GetMethod?.IsStatic == true || Attribute.IsDefined(property, typeof(ObsoleteAttribute)))
+                if (property.GetMethod?.IsStatic == true || Attribute.IsDefined(property, typeof(ObsoleteAttribute))
+                    || property.Name is nameof(MouseWithoutBordersProperties.LayoutRevision) or nameof(MouseWithoutBordersProperties.LayoutWriter))
                 {
                     continue;
                 }
@@ -76,6 +77,7 @@ internal static class PortableSettingsStore
                 }
             }
 
+            SharedSettingsSnapshot.ValidateLayoutVersion(properties.LayoutRevision, properties.LayoutWriter);
             if (properties.MachineMatrixString.Count > 4 || properties.MachineMatrixString.Any(name => name == null)
                 || properties.ShortcutKeys.Values.Any(keys => keys == null)
                 || properties.EasyMouseFullscreenSwitchBlockExcludedApps.Value == null

@@ -9,7 +9,7 @@ namespace MouseWithoutBorders.Core;
 internal readonly record struct MonitorKey(uint Peer, string DisplayId);
 
 // Native geometry belongs to the authenticated peer; WorldOrigin belongs to the applied layout.
-internal readonly record struct MonitorPlacement(MonitorKey Key, Rectangle NativeBounds, Point WorldOrigin)
+internal readonly record struct MonitorPlacement(MonitorKey Key, Rectangle NativeBounds, Point WorldOrigin, int? WindowsNumber = null)
 {
     internal Rectangle WorldBounds => new(WorldOrigin, NativeBounds.Size);
 }

@@ -50,6 +50,17 @@ public sealed class Rc8SettingsTests
     }
 
     [TestMethod]
+    public void PreferencesRejectAnIncompleteLayoutVersionBeforeReplacingTheFile()
+    {
+        Settings();
+        var invalid = PortableSettingsStore.Read(path);
+        invalid.Properties.LayoutRevision = 1;
+        var json = JsonSerializer.Serialize(invalid, SettingsUtils.SerializerOptions);
+        Assert.ThrowsException<InvalidDataException>(() => PortableSettingsStore.Write(path, json));
+        Assert.IsNull(PortableSettingsStore.Read(path).Properties.LayoutRevision);
+    }
+
+    [TestMethod]
     public void NewPreferencesSurviveReloadInstallAndFailedSave()
     {
         var settings = Settings();
@@ -68,6 +79,28 @@ public sealed class Rc8SettingsTests
         }
         Assert.AreEqual(folder, settings.DefaultReceivingFolder); Assert.IsFalse(settings.AutoCloseTransferWindow);
         Assert.AreEqual(folder, PortableSettingsStore.Read(path).Properties.DefaultReceivingFolder);
+    }
+
+    [TestMethod]
+    public void ConfirmedWindowsNumbersPersistLocallyAndRequireUniqueActiveBindings()
+    {
+        var settings = Settings();
+        string shared = JsonSerializer.Serialize(settings.SharedSnapshot());
+        Assert.IsTrue(settings.TrySetWindowsDisplayNumber("upper", 2, ["upper", "lower"]));
+        Assert.IsFalse(settings.TrySetWindowsDisplayNumber("lower", 2, ["upper", "lower"]));
+        Assert.IsFalse(settings.TrySetWindowsDisplayNumber("offline", 3, ["upper", "lower"]));
+        Assert.IsTrue(settings.TrySetWindowsDisplayNumber("lower", 1, ["upper", "lower"]));
+        Assert.AreEqual(shared, JsonSerializer.Serialize(settings.SharedSnapshot()));
+
+        var reloaded = new MouseWithoutBorders.Class.Settings(new SettingsUtils(path), false);
+        Assert.AreEqual(2, reloaded.GetWindowsDisplayNumbers()["upper"]);
+        Assert.AreEqual(1, reloaded.GetWindowsDisplayNumbers()["lower"]);
+        using (var locked = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.None))
+            Assert.ThrowsException<IOException>(() => reloaded.TrySetWindowsDisplayNumber("upper", 0, ["upper", "lower"]));
+        Assert.AreEqual(2, reloaded.GetWindowsDisplayNumbers()["upper"]);
+
+        Assert.IsTrue(reloaded.TrySetWindowsDisplayNumber("lower", 0, ["lower"]));
+        Assert.AreEqual(0, PortableSettingsStore.Read(path).Properties.WindowsDisplayNumbers.Count);
     }
 
     [TestMethod]
@@ -281,14 +314,37 @@ public sealed class Rc8SettingsTests
                 MonitorTopology.AcceptPeer(local, [new("Main1", 0, 0, 1600, 900), new("Main2", -8, -900, 1600, 900)]);
                 MonitorTopology.AcceptPeer(101, [new("Game1", 0, 0, 1600, 900)]);
                 MonitorTopology.AcceptPeer(102, [new("Truman1", 0, 0, 1600, 900)]);
-                MonitorTopology.ApplyOrigins([new(local, "Main1", 0, 0), new(101, "Game1", 1600, 0),
-                    new(local, "Main2", 3200, 0), new(102, "Truman1", 4800, 0)]);
                 var surface = Descendants(form).OfType<MouseWithoutBorders.FrmMatrix.MatrixSurface>().Single();
+                surface.RefreshMonitors();
+                Assert.AreEqual(0, surface.PrepareDraftOrigins().Length, "An untouched initial layout needs no saved anchors.");
+                var firstEdit = surface.Draft.ToArray();
+                int firstGame = Array.FindIndex(firstEdit, m => m.Key == new MonitorKey(101, "Game1"));
+                var firstMain = firstEdit.Single(m => m.Key == new MonitorKey(local, "Main1"));
+                firstEdit[firstGame] = firstEdit[firstGame] with { WorldOrigin = new(firstMain.WorldOrigin.X, firstMain.WorldBounds.Bottom) };
+                typeof(MouseWithoutBorders.FrmMatrix.MatrixSurface).GetField("draft", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(surface, firstEdit);
+                surface.ApplyDraft(surface.PrepareDraftOrigins());
+                CollectionAssert.AreEquivalent(firstEdit, surface.Draft,
+                    "Moving the first screen must preserve the preview positions of its default neighbors.");
+                Setting.Values.SetMonitorOrigins([new(local, "Main1", 0, 0), new(101, "Game1", 1600, 0),
+                    new(local, "Main2", 3200, 0), new(102, "Truman1", 4800, 0)]);
                 surface.RefreshMonitors(); Application.DoEvents();
                 var machines = (Machine[])typeof(MouseWithoutBorders.FrmMatrix).GetField("machines", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(form)!;
                 Assert.IsFalse(Descendants(form).Single(c => c.Name == "checkBoxTwoRow").Visible);
                 Assert.AreEqual(4, surface.Draft.Length);
                 Assert.IsTrue(machines.All(m => m.NameEditor.Visible && m.EnabledBox.Visible));
+
+                var savedBeforeResize = Setting.Values.MonitorOrigins;
+                MonitorTopology.AcceptPeer(101, [new("Game1", 0, 0, 1700, 900)]);
+                surface.RefreshMonitors();
+                Assert.AreNotEqual(3200, surface.Draft.Single(m => m.Key == new MonitorKey(local, "Main2")).WorldOrigin.X,
+                    "The temporary width change must actually displace the next screen.");
+                surface.ApplyDraft(surface.PrepareDraftOrigins());
+                CollectionAssert.AreEqual(savedBeforeResize, Setting.Values.MonitorOrigins,
+                    "Applying without a move must not save recovered positions.");
+                MonitorTopology.AcceptPeer(101, [new("Game1", 0, 0, 1600, 900, WindowsNumber: 7)]);
+                surface.RefreshMonitors();
+                Assert.AreEqual(3200, surface.Draft.Single(m => m.Key == new MonitorKey(local, "Main2")).WorldOrigin.X);
+
                 Point Center(Rectangle r) => new(r.Left + r.Width / 2, r.Top + r.Height / 3);
                 void Mouse(string method, MouseButtons button, Point point) =>
                     typeof(MouseWithoutBorders.FrmMatrix.MatrixSurface).GetMethod(method, BindingFlags.Instance | BindingFlags.NonPublic)!
@@ -301,6 +357,9 @@ public sealed class Rc8SettingsTests
                 var destination = new Point(Center(slots[main]).X, slots[main].Bottom + 3 + slots[game].Height / 3);
                 var persisted = Setting.Values.MonitorOrigins;
                 Mouse("OnMouseDown", MouseButtons.Left, Center(slots[game]));
+                StringAssert.Contains(surface.AccessibleName, "Windows 7");
+                Assert.IsFalse(Descendants(form).Single(c => c.Name == "setWindowsDisplayNumber").Visible,
+                    "Only the physical PC can confirm its Windows numbers.");
                 Mouse("OnMouseMove", MouseButtons.Left, destination);
                 Assert.IsTrue(surface.IsDragging);
                 Assert.IsTrue(machines.All(m => m.NameEditor.Visible && m.EnabledBox.Visible), "Moving screens cannot hide independent PC editors.");
@@ -346,7 +405,7 @@ public sealed class Rc8SettingsTests
                 Mouse("OnMouseUp", MouseButtons.Left, Center(surface.Slots[truman]));
                 Key(Keys.Control | Keys.Left);
                 var saved = Setting.Values.MonitorOrigins;
-                CollectionAssert.AreEqual(saved, surface.PrepareDraftOrigins(), "Keyboard movement cannot overlap the adjacent screen.");
+                Assert.AreEqual(0, surface.PrepareDraftOrigins().Length, "Keyboard movement cannot overlap the adjacent screen.");
                 var invalidDraft = surface.Draft;
                 invalidDraft[truman] = invalidDraft[truman] with { WorldOrigin = new(invalidDraft[truman].WorldOrigin.X - 1, invalidDraft[truman].WorldOrigin.Y) };
                 typeof(MouseWithoutBorders.FrmMatrix.MatrixSurface).GetField("draft", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(surface, invalidDraft);

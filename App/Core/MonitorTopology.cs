@@ -12,7 +12,7 @@ using MouseWithoutBorders.Class;
 namespace MouseWithoutBorders.Core;
 
 // A descriptor deliberately has no peer identity: the authenticated socket owns it.
-internal sealed record MonitorDescriptor(string DisplayId, int X, int Y, int Width, int Height)
+internal sealed record MonitorDescriptor(string DisplayId, int X, int Y, int Width, int Height, int? WindowsNumber = null)
 {
     [JsonIgnore] internal Rectangle NativeBounds => new(X, Y, Width, Height);
 }
@@ -43,8 +43,16 @@ internal static class MonitorTopology
     internal static void RefreshLocal()
     {
         uint peer = (uint)Common.MachineID;
-        var displays = Screen.AllScreens.Select(screen => new MonitorDescriptor(screen.DeviceName,
-            screen.Bounds.X, screen.Bounds.Y, screen.Bounds.Width, screen.Bounds.Height)).ToArray();
+        var screens = Screen.AllScreens;
+        var numbers = Setting.Values.GetWindowsDisplayNumbers();
+        var bindings = numbers.Count == 0 ? null : WindowsDisplayIdentity.ReadBindings(screens.Select(screen => screen.DeviceName));
+        var displays = screens.Select(screen =>
+        {
+            int? number = bindings != null && bindings.TryGetValue(screen.DeviceName, out string binding)
+                && numbers.TryGetValue(binding, out int confirmed) ? confirmed : null;
+            var bounds = screen.Bounds;
+            return new MonitorDescriptor(screen.DeviceName, bounds.X, bounds.Y, bounds.Width, bounds.Height, number);
+        }).ToArray();
         UpdatePeer(peer, displays, PeerOrder(), peer, Setting.Values.MonitorOrigins);
     }
 
@@ -69,7 +77,12 @@ internal static class MonitorTopology
             Logger.Log("Ignoring invalid monitor descriptors from authenticated peer " + peer);
             return;
         }
-        displays = displays.OrderBy(display => display.DisplayId, StringComparer.Ordinal).ToArray();
+        // Labels are optional presentation metadata. An invalid or duplicate label cannot reject a screen.
+        var uniqueLabels = displays.Where(display => display.WindowsNumber is > 0 and <= 999)
+            .GroupBy(display => display.WindowsNumber.Value).Where(group => group.Count() == 1)
+            .Select(group => group.Key).ToHashSet();
+        displays = displays.Select(display => display.WindowsNumber.HasValue && !uniqueLabels.Contains(display.WindowsNumber.Value)
+            ? display with { WindowsNumber = null } : display).OrderBy(display => display.DisplayId, StringComparer.Ordinal).ToArray();
         lock (Sync)
         {
             var previous = state;
@@ -123,8 +136,8 @@ internal static class MonitorTopology
                 var key = new MonitorKey(peer, display.DisplayId);
                 if (!desired.TryGetValue(key, out var origin)) continue;
                 var point = new Point(origin.X, origin.Y);
-                if (Fits(display, point, placed)) placed.Add(new(key, display.NativeBounds, point));
-                else pending.Add(new(key, display.NativeBounds, Point.Empty));
+                if (Fits(display, point, placed)) placed.Add(new(key, display.NativeBounds, point, display.WindowsNumber));
+                else pending.Add(new(key, display.NativeBounds, Point.Empty, display.WindowsNumber));
             }
         foreach (uint peer in orderedPeers)
         {
@@ -142,8 +155,9 @@ internal static class MonitorTopology
                     long x = anchor == null ? (long)groupRight + display.X - left : display.X + dx;
                     long y = anchor == null ? display.Y : display.Y + dy;
                     if (x <= int.MaxValue && x >= int.MinValue && y <= int.MaxValue && y >= int.MinValue
-                        && Fits(display, new((int)x, (int)y), placed)) placed.Add(new(key, display.NativeBounds, new((int)x, (int)y)));
-                    else pending.Add(new(key, display.NativeBounds, Point.Empty));
+                        && Fits(display, new((int)x, (int)y), placed))
+                        placed.Add(new(key, display.NativeBounds, new((int)x, (int)y), display.WindowsNumber));
+                    else pending.Add(new(key, display.NativeBounds, Point.Empty, display.WindowsNumber));
                 }
             }
         }
