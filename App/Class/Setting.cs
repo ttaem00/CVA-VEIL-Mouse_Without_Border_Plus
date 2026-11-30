@@ -82,18 +82,22 @@ namespace MouseWithoutBorders.Class
                 return new Dictionary<string, int>(_properties.WindowsDisplayNumbers ?? new(), StringComparer.Ordinal);
         }
 
-        internal bool TrySetWindowsDisplayNumber(string binding, int number, IEnumerable<string> activeBindings)
+        internal bool TrySetWindowsDisplayNumbers(IReadOnlyDictionary<string, int> numbers, IEnumerable<string> activeBindings, bool allowUnmatched = false)
         {
             var active = activeBindings.ToHashSet(StringComparer.Ordinal);
-            if (!active.Contains(binding) || number is < 0 or > 999) return false;
+            if (active.Count == 0 || !active.SetEquals(numbers.Keys)
+                || numbers.Values.Any(number => number < (allowUnmatched ? 0 : 1) || number > 999)) return false;
+
+            var next = numbers.Where(pair => pair.Value != 0)
+                .ToDictionary(pair => pair.Key, pair => pair.Value, StringComparer.Ordinal);
+            if (next.Values.Distinct().Count() != next.Count) return false;
+
             lock (_loadingSettingsLock)
             {
                 var previous = _properties.WindowsDisplayNumbers;
-                var next = (previous ?? new()).Where(pair => active.Contains(pair.Key))
-                    .ToDictionary(pair => pair.Key, pair => pair.Value, StringComparer.Ordinal);
-                if (number != 0 && next.Any(pair => pair.Key != binding && pair.Value == number)) return false;
-                if (number == 0) next.Remove(binding);
-                else next[binding] = number;
+                if (previous != null && previous.Count == next.Count
+                    && next.All(pair => previous.TryGetValue(pair.Key, out int saved) && saved == pair.Value)) return true;
+
                 _properties.WindowsDisplayNumbers = next;
                 try { SaveSettingsSynchronously(); }
                 catch { _properties.WindowsDisplayNumbers = previous; throw; }

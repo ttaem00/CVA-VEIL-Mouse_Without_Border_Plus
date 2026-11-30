@@ -757,14 +757,20 @@ IP 주소는 네트워크에서 사용하는 PC의 주소입니다. 해당 PC의
   <data name="Turns on Windows Mouse Keys and turns off this PC's replacement cursor. This may restore a missing cursor; it does not fix input or network delays. Mouse Keys affects the numeric keypad. To undo, turn Mouse Keys off in Windows Settings &gt; Accessibility &gt; Mouse." xml:space="preserve"><value>Windows 마우스 키를 켜고 이 PC의 대체 커서를 끕니다. 사라진 커서 표시에 도움이 될 수 있지만 입력·네트워크 지연을 해결하지는 않습니다. 숫자 키패드 동작이 바뀔 수 있습니다. 되돌리려면 Windows 설정 → 접근성 → 마우스에서 ‘마우스 키’를 끄세요.</value></data>
   <data name="Leave off for normal use. Changes how movement maps between screens; it does not repair cursor rendering or network delay." xml:space="preserve"><value>일반 사용에서는 꺼 두세요. 화면 간 이동량 계산 방식을 바꿉니다. 커서 표시 오류나 네트워크 지연을 해결하는 옵션은 아닙니다.</value></data>
   <data name="Screen layout" xml:space="preserve"><value>모니터 배치</value></data>
-  <data name="Set Windows number…" xml:space="preserve"><value>Windows 번호 지정…</value></data>
-  <data name="Windows screen number" xml:space="preserve"><value>Windows 화면 번호</value></data>
-  <data name="Windows {0}" xml:space="preserve"><value>Windows {0}</value></data>
-  <data name="MWBP {0}" xml:space="preserve"><value>MWBP {0}</value></data>
-  <data name="Enter the number Windows Display Settings shows when you identify this screen. Use 0 to clear the number." xml:space="preserve"><value>Windows 디스플레이 설정에서 ‘식별’을 눌러 이 화면에 표시되는 번호를 입력하세요. 0을 입력하면 번호가 지워집니다.</value></data>
-  <data name="This screen could not be identified reliably." xml:space="preserve"><value>현재 연결 구성에서 이 화면을 정확히 식별할 수 없습니다.</value></data>
-  <data name="The display configuration changed. Select the screen again." xml:space="preserve"><value>모니터 연결 구성이 바뀌었습니다. 화면을 다시 선택하세요.</value></data>
-  <data name="Another screen already uses that Windows number." xml:space="preserve"><value>다른 화면에 이미 같은 Windows 번호가 지정돼 있습니다.</value></data>
+  <data name="Match monitors" xml:space="preserve"><value>모니터 매칭</value></data>
+  <data name="Edit this PC’s numbers…" xml:space="preserve"><value>이 PC 번호 수정…</value></data>
+  <data name="Compare these numbers with Identify in Windows Display Settings. Correct any differences, then save." xml:space="preserve"><value>Windows 디스플레이 설정의 ‘식별’ 번호와 대조하세요. 다른 번호는 고친 뒤 한 번에 저장할 수 있습니다.</value></data>
+  <data name="Physical screen positions" xml:space="preserve"><value>실제 모니터 위치</value></data>
+  <data name="Screen {0}" xml:space="preserve"><value>화면 {0}</value></data>
+  <data name="Windows number for {0}" xml:space="preserve"><value>{0}의 Windows 번호</value></data>
+  <data name="Confirm and save" xml:space="preserve"><value>확인하고 저장</value></data>
+  <data name="No screens could be identified reliably." xml:space="preserve"><value>현재 연결 구성에서 모니터를 식별할 수 없습니다.</value></data>
+  <data name="Some screens could not be identified and are not included." xml:space="preserve"><value>식별할 수 없는 화면은 목록에서 빠졌습니다.</value></data>
+  <data name="The display configuration changed. Open monitor matching again." xml:space="preserve"><value>모니터 연결 구성이 바뀌었습니다. 모니터 매칭을 다시 열어 주세요.</value></data>
+  <data name="Enter a different Windows number from 1 to 999 for each screen." xml:space="preserve"><value>화면마다 서로 다른 Windows 번호(1~999)를 입력하세요.</value></data>
+  <data name="Leave a field blank to clear its number." xml:space="preserve"><value>번호를 지우려면 칸을 비워 두세요.</value></data>
+  <data name="Enter unique Windows numbers from 1 to 999 or leave a field blank." xml:space="preserve"><value>서로 다른 Windows 번호(1~999)를 입력하거나 칸을 비워 두세요.</value></data>
+  <data name="The Windows screen numbers could not be saved." xml:space="preserve"><value>Windows 화면 번호를 저장하지 못했습니다.</value></data>
   <data name="Monitors — drag edges together" xml:space="preserve"><value>모니터 배치 — 가장자리를 맞춰 연결</value></data>
   <data name="Computer" xml:space="preserve"><value>PC</value></data>
   <data name="Drag screens until their edges meet. Arrow keys select a screen; Control plus arrows moves it. Shift moves faster. Escape cancels a drag. Apply saves the layout." xml:space="preserve"><value>모니터를 끌어 가장자리를 맞추세요. 방향키로 선택하고 Ctrl과 방향키로 이동합니다. Shift를 함께 누르면 빠르게 이동합니다. Esc는 끌기 취소, 적용은 배치 저장입니다.</value></data>

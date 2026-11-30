@@ -86,21 +86,60 @@ public sealed class Rc8SettingsTests
     {
         var settings = Settings();
         string shared = JsonSerializer.Serialize(settings.SharedSnapshot());
-        Assert.IsTrue(settings.TrySetWindowsDisplayNumber("upper", 2, ["upper", "lower"]));
-        Assert.IsFalse(settings.TrySetWindowsDisplayNumber("lower", 2, ["upper", "lower"]));
-        Assert.IsFalse(settings.TrySetWindowsDisplayNumber("offline", 3, ["upper", "lower"]));
-        Assert.IsTrue(settings.TrySetWindowsDisplayNumber("lower", 1, ["upper", "lower"]));
+        string[] active = ["upper", "lower"];
+        Assert.IsFalse(settings.TrySetWindowsDisplayNumbers(new Dictionary<string, int> { ["upper"] = 2 }, active));
+        Assert.IsFalse(settings.TrySetWindowsDisplayNumbers(new Dictionary<string, int> { ["upper"] = 2, ["offline"] = 1 }, active));
+        Assert.IsFalse(settings.TrySetWindowsDisplayNumbers(new Dictionary<string, int> { ["upper"] = 2, ["lower"] = 2 }, active));
+        Assert.IsFalse(settings.TrySetWindowsDisplayNumbers(new Dictionary<string, int> { ["upper"] = 2, ["lower"] = 0 }, active));
+        Assert.IsTrue(settings.TrySetWindowsDisplayNumbers(new Dictionary<string, int> { ["upper"] = 2, ["lower"] = 1 }, active));
         Assert.AreEqual(shared, JsonSerializer.Serialize(settings.SharedSnapshot()));
 
         var reloaded = new MouseWithoutBorders.Class.Settings(new SettingsUtils(path), false);
         Assert.AreEqual(2, reloaded.GetWindowsDisplayNumbers()["upper"]);
         Assert.AreEqual(1, reloaded.GetWindowsDisplayNumbers()["lower"]);
+        var swapped = new Dictionary<string, int> { ["upper"] = 1, ["lower"] = 2 };
         using (var locked = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.None))
-            Assert.ThrowsException<IOException>(() => reloaded.TrySetWindowsDisplayNumber("upper", 0, ["upper", "lower"]));
+            Assert.ThrowsException<IOException>(() => reloaded.TrySetWindowsDisplayNumbers(swapped, active));
         Assert.AreEqual(2, reloaded.GetWindowsDisplayNumbers()["upper"]);
+        Assert.AreEqual(1, reloaded.GetWindowsDisplayNumbers()["lower"]);
 
-        Assert.IsTrue(reloaded.TrySetWindowsDisplayNumber("lower", 0, ["lower"]));
-        Assert.AreEqual(0, PortableSettingsStore.Read(path).Properties.WindowsDisplayNumbers.Count);
+        Assert.IsTrue(reloaded.TrySetWindowsDisplayNumbers(swapped, active), "Both numbers can be corrected with one save.");
+        var persisted = PortableSettingsStore.Read(path).Properties.WindowsDisplayNumbers;
+        Assert.AreEqual(1, persisted["upper"]);
+        Assert.AreEqual(2, persisted["lower"]);
+        Assert.IsTrue(reloaded.TrySetWindowsDisplayNumbers(
+            new Dictionary<string, int> { ["upper"] = 0, ["lower"] = 2 }, active, allowUnmatched: true));
+        Assert.IsFalse(PortableSettingsStore.Read(path).Properties.WindowsDisplayNumbers.ContainsKey("upper"));
+    }
+
+    [TestMethod]
+    public async Task MonitorMatchingShowsEveryProposalAndLetsTheUserConfirmAnEditedBatch()
+    {
+        await OnSta(() =>
+        {
+            System.Globalization.CultureInfo.CurrentUICulture = System.Globalization.CultureInfo.GetCultureInfo("ko-KR");
+            Rectangle upper = new(0, -1440, 2560, 1440), lower = new(0, 0, 2560, 1440);
+            using var dialog = new MouseWithoutBorders.WindowsDisplayNumberForm(
+                [new("upper", upper, 2), new("lower", lower, 1)], [upper, lower]);
+            dialog.Shown += (_, _) =>
+            {
+                Assert.AreEqual("모니터 매칭", dialog.Text);
+                var fields = Descendants(dialog).OfType<TextBox>().ToArray();
+                Assert.AreEqual(2, fields.Length);
+                Assert.AreEqual("2", fields[0].Text);
+                Assert.AreEqual("1", fields[1].Text);
+                using var preview = new Bitmap(dialog.Width, dialog.Height);
+                dialog.DrawToBitmap(preview, new Rectangle(Point.Empty, preview.Size));
+                var previewDir = Path.Combine(Environment.GetEnvironmentVariable("RUNNER_TEMP") ?? Path.GetTempPath(), "mwb-ui-previews");
+                Directory.CreateDirectory(previewDir);
+                preview.Save(Path.Combine(previewDir, "monitor-matching.png"));
+                fields[0].Text = "3";
+                ((Button)dialog.AcceptButton).PerformClick();
+            };
+            Assert.AreEqual(DialogResult.OK, dialog.ShowDialog());
+            Assert.AreEqual(3, dialog.Numbers["upper"]);
+            Assert.AreEqual(1, dialog.Numbers["lower"]);
+        });
     }
 
     [TestMethod]
@@ -357,9 +396,10 @@ public sealed class Rc8SettingsTests
                 var destination = new Point(Center(slots[main]).X, slots[main].Bottom + 3 + slots[game].Height / 3);
                 var persisted = Setting.Values.MonitorOrigins;
                 Mouse("OnMouseDown", MouseButtons.Left, Center(slots[game]));
-                StringAssert.Contains(surface.AccessibleName, "Windows 7");
-                Assert.IsFalse(Descendants(form).Single(c => c.Name == "setWindowsDisplayNumber").Visible,
-                    "Only the physical PC can confirm its Windows numbers.");
+                StringAssert.Contains(surface.AccessibleName, " · 7,");
+                Assert.IsFalse(surface.AccessibleName.Contains("Windows 7", StringComparison.Ordinal));
+                Assert.IsTrue(Descendants(form).Single(c => c.Name == "matchMonitors").Visible,
+                    "The CTA depends on unmatched local monitors, even when a peer tile is selected.");
                 Mouse("OnMouseMove", MouseButtons.Left, destination);
                 Assert.IsTrue(surface.IsDragging);
                 Assert.IsTrue(machines.All(m => m.NameEditor.Visible && m.EnabledBox.Visible), "Moving screens cannot hide independent PC editors.");
@@ -427,6 +467,11 @@ public sealed class Rc8SettingsTests
                 using var preview = new Bitmap(form.Width, form.Height);
                 form.DrawToBitmap(preview, new Rectangle(Point.Empty, preview.Size));
                 preview.Save(Path.Combine(previewDir, $"monitor-layout-{scale}.png"));
+                MonitorTopology.AcceptPeer(local, [new("Main1", 0, 0, 1600, 900, WindowsNumber: 2),
+                    new("Main2", -8, -900, 1600, 900, WindowsNumber: 1)]);
+                surface.RefreshMonitors();
+                Assert.IsFalse(Descendants(form).Single(c => c.Name == "matchMonitors").Visible);
+                Assert.IsTrue(Descendants(form).Single(c => c.Name == "editMonitorNumbers").Visible);
             }
             finally { stateField.SetValue(null, topology); Common.MachineName = name; Setting.Values = original; }
         });
