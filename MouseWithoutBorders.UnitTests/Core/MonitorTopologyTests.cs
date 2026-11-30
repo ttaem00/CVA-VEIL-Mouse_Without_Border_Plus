@@ -114,6 +114,34 @@ public sealed class MonitorTopologyTests
     }
 
     [TestMethod]
+    public void ThreeDisplaysFromOneConnectedPeerKeepTheirLabelsAndIndependentEntryEdges()
+    {
+        var controller = new MonitorKey(101, "A1");
+        var peerScreens = new MonitorDescriptor[]
+        {
+            new("B1", 0, -100, 100, 100, WindowsNumber: 2),
+            new("B2", 0, 0, 100, 100, WindowsNumber: 1),
+            new("B3", 0, 100, 100, 100, WindowsNumber: 3),
+        };
+        MonitorTopology.AcceptPeer(controller.Peer, [new(controller.DisplayId, 0, 0, 100, 300)]);
+        Setting.Values.SetMonitorOrigins([new(101, "A1", 0, 0), new(202, "B1", 100, 0),
+            new(202, "B2", 100, 100), new(202, "B3", 100, 200)]);
+        var snapshot = Create("B", 202).SharedSnapshot();
+        snapshot.Displays = peerScreens;
+        using var tcp = new TcpSk(false, null!, SocketStatus.Connected, "B") { MachineId = 202, ReceivedSharedSettings = snapshot };
+        Receiver.ProcessPackage(new DATA { Type = PackageType.SharedSettings }, tcp);
+
+        Assert.AreEqual(3, MonitorTopology.Monitors.Count(monitor => monitor.Key.Peer == 202));
+        for (int i = 0; i < peerScreens.Length; i++)
+        {
+            int y = i * 100 + 50;
+            var target = MonitorTopology.Layout.Route(controller, new(98, y), new(99, y), peer => peer == 202).Monitor;
+            Assert.AreEqual(new MonitorKey(202, peerScreens[i].DisplayId), target.Key);
+            Assert.AreEqual(peerScreens[i].WindowsNumber, target.WindowsNumber);
+        }
+    }
+
+    [TestMethod]
     public void OriginsAreSharedPersistentAndMergeOfflineKeysWithoutSharingNativeMetadata()
     {
         var current = Setting.Values;
